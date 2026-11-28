@@ -1,5 +1,14 @@
 # Standardized Lefthook v2 configuration — Profile: python-uv (Python 3.12 + uv + Ruff v0.17 + ty + pnpm)
 # Managed by Heretek-AI/.github fleet-sync. Local overrides belong in lefthook-local.yml.
+#
+# Missing-tool policy (applies to every job in this profile):
+#   * When a tool is not installed, the job prints
+#     `WARN: <tool> not installed; skipping <check>` and that check is skipped, so a
+#     workstation without the full toolchain can still commit.
+#   * Export LEFTHOOK_STRICT=1 to turn every missing required tool into a hard failure.
+#     CI must set it, so a missing tool can never silently disable a gate.
+#   * An installed tool that fails always fails the job, except the checks explicitly
+#     documented below as advisory (fallow/tach findings on pre-push).
 min_version: 1.10.0
 
 pre-commit:
@@ -8,16 +17,28 @@ pre-commit:
     - name: no-local-paths
       run: |
         PATTERN='file:///(home|Users|root)/|/(home|Users)/[^/[:space:]"'"'"'`<>]+/(Projects|Documents|Desktop|Downloads|\.gemini|\.claude|\.codex|\.cursor)(/|[^A-Za-z0-9_-]|$)'
-        if git grep -nIE "$PATTERN" -- {staged_files}; then
+        # Scan the git index (--cached), not the working tree, so the staged bytes are what
+        # gets checked even when the file on disk has been edited again since staging.
+        if git grep --cached -nIE "$PATTERN" -- {staged_files}; then
           echo "ERROR: Machine-local paths found in staged files. Use repo-relative paths or owner/name."
+          exit 1
+        else
+          status=$?
+        fi
+        # grep exit 1 means "no match" (clean); anything above 1 is a real git grep failure.
+        if [ "$status" -gt 1 ]; then
+          echo "ERROR: git grep failed with exit code $status while scanning staged files."
           exit 1
         fi
 
     - name: gitleaks
       run: |
-        if command -v gitleaks >/dev/null 2>&1; then
-          gitleaks protect --staged --redact --no-banner
+        if ! command -v gitleaks >/dev/null 2>&1; then
+          echo "WARN: gitleaks not installed; skipping secret scan."
+          if [ "${LEFTHOOK_STRICT:-0}" = "1" ]; then exit 1; fi
+          exit 0
         fi
+        gitleaks protect --staged --redact --no-banner
 
     - name: python-ruff
       glob: "*.{py,pyi}"
@@ -26,18 +47,33 @@ pre-commit:
         jobs:
           - name: ruff-lint
             stage_fixed: true
-            run: uv run ruff check --fix {staged_files}
+            run: |
+              if ! command -v uv >/dev/null 2>&1; then
+                echo "WARN: uv not installed; skipping ruff lint."
+                if [ "${LEFTHOOK_STRICT:-0}" = "1" ]; then exit 1; fi
+                exit 0
+              fi
+              uv run ruff check --fix {staged_files}
           - name: ruff-format
             stage_fixed: true
-            run: uv run ruff format {staged_files}
+            run: |
+              if ! command -v uv >/dev/null 2>&1; then
+                echo "WARN: uv not installed; skipping ruff format."
+                if [ "${LEFTHOOK_STRICT:-0}" = "1" ]; then exit 1; fi
+                exit 0
+              fi
+              uv run ruff format {staged_files}
 
     - name: toml-taplo
       glob: "*.toml"
       stage_fixed: true
       run: |
-        if command -v taplo >/dev/null 2>&1; then
-          taplo fmt {staged_files}
+        if ! command -v taplo >/dev/null 2>&1; then
+          echo "WARN: taplo not installed; skipping TOML format check."
+          if [ "${LEFTHOOK_STRICT:-0}" = "1" ]; then exit 1; fi
+          exit 0
         fi
+        taplo fmt {staged_files}
 
     - name: shellcheck
       glob: "*.sh"
@@ -45,27 +81,71 @@ pre-commit:
         if command -v shellcheck >/dev/null 2>&1; then
           shellcheck {staged_files}
         else
-          bash -n {staged_files}
+          # `bash -n file1 file2` only parses the first file, so loop over all staged files.
+          echo "WARN: shellcheck not installed; falling back to bash -n (syntax only)."
+          for f in {staged_files}; do
+            bash -n "$f" || exit 1
+          done
         fi
 
     - name: workflow-audit
       glob: ".github/workflows/*.{yml,yaml}"
       run: |
-        if command -v actionlint >/dev/null 2>&1; then actionlint {staged_files}; fi
-        if command -v zizmor >/dev/null 2>&1; then zizmor --format=plain {staged_files}; fi
+        # Accumulate status: a passing zizmor must never mask a failing actionlint (or vice versa).
+        status=0
+        if command -v actionlint >/dev/null 2>&1; then
+          actionlint {staged_files} || status=1
+        else
+          echo "WARN: actionlint not installed; skipping workflow syntax validation."
+          if [ "${LEFTHOOK_STRICT:-0}" = "1" ]; then status=1; fi
+        fi
+        if command -v zizmor >/dev/null 2>&1; then
+          zizmor --format=plain {staged_files} || status=1
+        else
+          echo "WARN: zizmor not installed; skipping workflow security audit."
+          if [ "${LEFTHOOK_STRICT:-0}" = "1" ]; then status=1; fi
+        fi
+        if [ "$status" -ne 0 ]; then exit 1; fi
 
 pre-push:
   parallel: true
   jobs:
     - name: uv-lock-check
-      run: uv lock --check
+      run: |
+        if [ ! -f pyproject.toml ]; then
+          echo "WARN: pyproject.toml not found; skipping uv lock --check."
+          exit 0
+        fi
+        if ! command -v uv >/dev/null 2>&1; then
+          echo "WARN: uv not installed; skipping uv lock --check."
+          if [ "${LEFTHOOK_STRICT:-0}" = "1" ]; then exit 1; fi
+          exit 0
+        fi
+        uv lock --check
+
     - name: python-typecheck
       run: |
-        if uv run ty --version >/dev/null 2>&1; then
-          uv run ty check
+        if ! command -v uv >/dev/null 2>&1; then
+          echo "WARN: uv not installed; skipping ty type check."
+          if [ "${LEFTHOOK_STRICT:-0}" = "1" ]; then exit 1; fi
+          exit 0
         fi
+        if ! uv run ty --version >/dev/null 2>&1; then
+          echo "WARN: ty not installed; skipping type check."
+          if [ "${LEFTHOOK_STRICT:-0}" = "1" ]; then exit 1; fi
+          exit 0
+        fi
+        uv run ty check
+
     - name: tach-check
       run: |
-        if [ -f tach.toml ] && command -v tach >/dev/null 2>&1; then
-          tach check || echo "WARN: tach reported Python module-boundary findings (advisory)."
+        if [ ! -f tach.toml ]; then
+          echo "WARN: tach.toml not found; skipping tach module-boundary check."
+          exit 0
         fi
+        if ! command -v tach >/dev/null 2>&1; then
+          echo "WARN: tach not installed; skipping tach module-boundary check."
+          if [ "${LEFTHOOK_STRICT:-0}" = "1" ]; then exit 1; fi
+          exit 0
+        fi
+        tach check || echo "WARN: tach reported Python module-boundary findings (advisory)."
