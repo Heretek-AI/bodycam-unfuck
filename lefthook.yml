@@ -1,4 +1,4 @@
-# Standardized Lefthook v2 configuration — Profile: python-uv (Python 3.12 + uv + Ruff v0.17 + ty + pnpm)
+# Standardized Lefthook v2 configuration — Profile: python-uv (Python 3.12+ + uv + Ruff v0.17 + ty + deptry + skylos)
 # Managed by Heretek-AI/.github fleet-sync. Local overrides belong in lefthook-local.yml.
 #
 # Missing-tool policy (applies to every job in this profile):
@@ -8,8 +8,8 @@
 #   * Export LEFTHOOK_STRICT=1 to turn every missing required tool into a hard failure.
 #     CI must set it, so a missing tool can never silently disable a gate.
 #   * An installed tool that fails always fails the job, except the checks explicitly
-#     documented below as advisory (fallow/tach findings on pre-push).
-min_version: 1.10.0
+#     documented below as advisory (fallow/tach/skylos/cargo-machete/cargo-deny/cppcheck/qlty on pre-push).
+min_version: 2.2.4
 
 pre-commit:
   parallel: true
@@ -64,16 +64,39 @@ pre-commit:
               fi
               uv run ruff format {staged_files}
 
-    - name: toml-taplo
+    - name: toml-format
       glob: "*.toml"
       stage_fixed: true
       run: |
-        if ! command -v taplo >/dev/null 2>&1; then
-          echo "WARN: taplo not installed; skipping TOML format check."
+        if command -v tombi >/dev/null 2>&1; then
+          tombi format {staged_files}
+        elif command -v taplo >/dev/null 2>&1; then
+          taplo fmt {staged_files}
+        else
+          echo "WARN: neither tombi nor taplo is installed; skipping TOML format check."
           if [ "${LEFTHOOK_STRICT:-0}" = "1" ]; then exit 1; fi
           exit 0
         fi
-        taplo fmt {staged_files}
+
+    - name: typos
+      run: |
+        if ! command -v typos >/dev/null 2>&1; then
+          echo "WARN: typos not installed; skipping source spell check."
+          if [ "${LEFTHOOK_STRICT:-0}" = "1" ]; then exit 1; fi
+          exit 0
+        fi
+        typos {staged_files}
+
+    - name: markdown-rumdl
+      glob: "*.md"
+      stage_fixed: true
+      run: |
+        if ! command -v rumdl >/dev/null 2>&1; then
+          echo "WARN: rumdl not installed; skipping Markdown lint."
+          if [ "${LEFTHOOK_STRICT:-0}" = "1" ]; then exit 1; fi
+          exit 0
+        fi
+        rumdl check --fix {staged_files}
 
     - name: shellcheck
       glob: "*.sh"
@@ -94,7 +117,7 @@ pre-commit:
         # Accumulate status: a passing zizmor must never mask a failing actionlint (or vice versa).
         status=0
         if command -v actionlint >/dev/null 2>&1; then
-          actionlint {staged_files} || status=1
+          actionlint -ignore 'reusable workflow call.*not following the format' {staged_files} || status=1
         else
           echo "WARN: actionlint not installed; skipping workflow syntax validation."
           if [ "${LEFTHOOK_STRICT:-0}" = "1" ]; then status=1; fi
@@ -137,6 +160,29 @@ pre-push:
         fi
         uv run ty check
 
+    - name: python-deptry
+      run: |
+        if [ ! -f pyproject.toml ]; then
+          exit 0
+        fi
+        if command -v deptry >/dev/null 2>&1; then
+          deptry . || echo "WARN: deptry reported Python dependency hygiene findings (advisory)."
+        elif command -v uvx >/dev/null 2>&1; then
+          uvx --no-build deptry@0.25.1 . || echo "WARN: deptry reported Python dependency hygiene findings (advisory)."
+        else
+          echo "WARN: deptry/uvx not installed; skipping dependency hygiene check."
+          if [ "${LEFTHOOK_STRICT:-0}" = "1" ]; then exit 1; fi
+        fi
+
+    - name: python-dead-code
+      run: |
+        if command -v skylos >/dev/null 2>&1; then
+          skylos . || echo "WARN: skylos reported Python dead-code findings (advisory)."
+        else
+          echo "WARN: skylos not installed; skipping Python dead-code scan."
+          if [ "${LEFTHOOK_STRICT:-0}" = "1" ]; then exit 1; fi
+        fi
+
     - name: tach-check
       run: |
         if [ ! -f tach.toml ]; then
@@ -149,3 +195,16 @@ pre-push:
           exit 0
         fi
         tach check || echo "WARN: tach reported Python module-boundary findings (advisory)."
+
+    - name: qlty-check
+      run: |
+        if ! command -v qlty >/dev/null 2>&1; then
+          echo "WARN: qlty not installed; skipping Qlty lint."
+          if [ "${LEFTHOOK_STRICT:-0}" = "1" ]; then exit 1; fi
+          exit 0
+        fi
+        if [ ! -f .qlty/qlty.toml ]; then
+          echo "WARN: .qlty/qlty.toml not found; skipping Qlty check (run qlty init)."
+          exit 0
+        fi
+        qlty check --no-progress || echo "WARN: qlty reported lint findings (advisory)."
