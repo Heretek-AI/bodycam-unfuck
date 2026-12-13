@@ -1,0 +1,28 @@
+# Ruff v0.17+ configuration for Heretek-AI Python repositories
+# Managed by Heretek-AI/.github fleet-sync (seed-if-missing; repo-tunable)
+target-version = "py312"
+line-length = 100
+
+[lint]
+select = [
+  "E",    # pycodestyle errors
+  "F",    # Pyflakes
+  "I",    # isort
+  "B",    # flake8-bugbear
+  "UP",   # pyupgrade
+  "S",    # flake8-bandit security
+  "SIM",  # flake8-simplify
+  "RUF",  # Ruff-specific rules
+  "C90",  # McCabe cyclomatic complexity
+  "PERF", # Perflint performance anti-patterns
+  "PIE",  # flake8-pie misc lints
+  "PT",   # flake8-pytest-style
+]
+ignore = ["S101"]
+
+[lint.mccabe]
+max-complexity = 15
+
+[format]
+quote-style = "double"
+indent-style = "space"
